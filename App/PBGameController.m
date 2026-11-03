@@ -36,8 +36,7 @@ static NSString *const kHapticsEnabledKey = @"PBHapticsEnabled";
     NSTimeInterval _lastUISnapshot;
     int64_t _startingHighScore;
     simd_float2 _impactPosition;
-    PBEventKind _impactKind;
-    NSInteger _impactSparks;
+    PBImpactStyle _impactStyle;
     BOOL _hasImpact;
     int64_t _shownScore;
     NSMutableArray<id<PBGameObserver>> *_gameObservers;
@@ -361,45 +360,43 @@ static NSString *const kHapticsEnabledKey = @"PBHapticsEnabled";
 #pragma mark - PBGameObserver
 
 - (void)game:(PBGame *)game didReceiveEvent:(const PBEvent *)event {
-    NSInteger sparks = 0;
+    PBImpactStyle style;
     switch (event->kind) {
-        case PBEventBumper: sparks = 26; break;
-        case PBEventSling: sparks = 16; break;
-        case PBEventDropTarget: sparks = 22; break;
-        case PBEventStandup: sparks = 20; break;
-        case PBEventRampComplete: sparks = 30; break;
-        case PBEventSaucerCapture: case PBEventKickback: sparks = 24; break;
-        case PBEventRollover: case PBEventSpinner: sparks = 6; break;
-        case PBEventWallHit: sparks = event->magnitude > 2.2f ? 7 : 0; break;
+        case PBEventBumper: style = PBImpactBumper; break;
+        case PBEventSling: style = PBImpactSling; break;
+        case PBEventDropTarget: style = PBImpactDropTarget; break;
+        case PBEventStandup: style = PBImpactStandup; break;
+        case PBEventRampComplete: style = PBImpactAward; break;
+        case PBEventSaucerCapture: style = PBImpactScoop; break;
+        case PBEventKickback: style = PBImpactKickback; break;
+        case PBEventRollover: case PBEventSpinner: style = PBImpactRollover; break;
+        case PBEventWallHit: if (event->magnitude <= 2.2f) return; style = PBImpactWall; break;
         default: return;
     }
-    // Scoring runs just before this, in the same frame; the frame's score difference is shown once.
+    // Scoring runs just before this, in the same frame; the frame's score difference is shown once,
+    // at its most prominent hit.
+    if (_hasImpact && style < _impactStyle) return;
     _impactPosition = event->position;
-    _impactKind = event->kind;
-    _impactSparks = MAX(_impactSparks, sparks);
+    _impactStyle = style;
     _hasImpact = YES;
 }
 
-/// Sparks and a flying number at the frame's last hit, in place of a HUD-only score change.
+/// The hit's burst and a flying number at the frame's most prominent hit, in place of a HUD-only score change.
 - (void)showImpacts {
     int64_t score = _game.rules.score;
     int64_t gained = score - _shownScore;
     _shownScore = score;
     if (!_hasImpact) return;
     _hasImpact = NO;
-    NSInteger sparks = _impactSparks;
-    _impactSparks = 0;
     if (_game.autopilot || _game.rules.phase != PBGamePhasePlaying) return;
     CGSize size = _view.bounds.size;
     UIEdgeInsets insets = _view.safeAreaInsets;
-    CGPoint screen = PBTableScreenPoint(_table.size, size, insets.top, insets.bottom, _impactPosition, 0);
-    SKColor *color = SKColor.orangeColor;
+    CGPoint point = PBTableScreenPoint(_table.size, size, insets.top, insets.bottom, _impactPosition, 0);
     // Spinners and passing rollovers score too often for every number to be worth showing.
     int64_t points = gained >= 250 ? gained : 0;
-    if (sparks == 0 && points == 0) return;
-    CGPoint point = screen;
+    PBImpactStyle style = _impactStyle;
     dispatch_async(dispatch_get_main_queue(), ^{
-        [self->_interface showImpactAtPoint:point color:color sparks:sparks points:points];
+        [self->_interface showImpactAtPoint:point style:style points:points];
     });
 }
 - (void)game:(PBGame *)game flash:(NSString *)flasherIdentifier {}

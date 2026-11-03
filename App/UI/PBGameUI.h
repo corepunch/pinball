@@ -4,6 +4,20 @@
 NS_ASSUME_NONNULL_BEGIN
 @class PBTableDefinition;
 
+/// Each table element has its own burst, built from the Kenney Particle Pack in GameData/Effects.
+/// Ordered by prominence: when several hits share a frame, the highest is shown.
+typedef NS_ENUM(NSInteger, PBImpactStyle) {
+    PBImpactWall,
+    PBImpactRollover,
+    PBImpactSling,
+    PBImpactStandup,
+    PBImpactKickback,
+    PBImpactScoop,
+    PBImpactDropTarget,
+    PBImpactBumper,
+    PBImpactAward,
+};
+
 /// Explicit input forwarding keeps menu touches out of the flipper controls.
 @interface PBGameUI : SKScene
 /// Runs after queued changes, on the same SpriteKit update as the table.
@@ -50,8 +64,8 @@ NS_ASSUME_NONNULL_BEGIN
 - (void)showLevelPageForLevel:(NSInteger)index;
 - (void)updateScore:(int64_t)score best:(int64_t)best ball:(NSInteger)ball
          ballCount:(NSInteger)ballCount;
-/// A hit on the table: sparks at this view point and, with points, a score flying up from it.
-- (void)showImpactAtPoint:(CGPoint)point color:(SKColor *)color sparks:(NSInteger)sparks points:(int64_t)points;
+/// A hit on the table: the element's burst at this view point and, with points, a score flying up from it.
+- (void)showImpactAtPoint:(CGPoint)point style:(PBImpactStyle)style points:(int64_t)points;
 /// Points use view coordinates with a top-left origin.
 - (BOOL)pointerBegan:(id)pointer atPoint:(CGPoint)point;
 - (BOOL)pointerMoved:(id)pointer atPoint:(CGPoint)point;

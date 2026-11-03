@@ -111,4 +111,21 @@ make ui-check
 This mode does not export or claim screenshots. `Tests/PBPresentationTests.m` additionally checks
 phone-size framing, consistent orthographic scale, safe-area changes, authoring projection,
 and physical bounces at the screen top/corners after resizing.
-Hit scores use readable Avenir labels; sparks use normal alpha blending to avoid smoky grey overlays.
+Hit scores use readable Avenir labels.
+
+### Impact effects
+
+Every scoring element has its own burst (`PBImpactStyle`): pop bumpers flash with a gold ring and
+falling stars, slingshots throw amber streaks, drop targets smash in coral, stand-ups flare gold,
+the scoop swirls teal inward as it takes the ball, the kickback blasts up its lane, rollovers and
+spinners twinkle, and hard wall hits spark. When several hits share a frame, the controller shows
+the most prominent one at its position. The textures are a trimmed subset of Kenney's
+[Particle Pack](https://kenney.nl/assets/particle-pack) (CC0, licence in `GameData/Effects/`).
+Keep shapes white in the files; `PBGameUI` bakes each tint into a texture once.
+
+Particles are plain sprites stepped by the scene's frame, not `SKEmitterNode` or actions, so the
+software preview captures the same motion: `render_ui_preview.sh` writes `effects.png` and the
+normal-speed `effects-motion.gif`, and checks every style emits and every burst removes itself.
+Bursts use normal alpha blending and stay tinted through their soft glow: a white core at partial
+alpha reads as grey smoke over the dark field. Keep them warm and brief, around the element, and
+clear of the HUD; the live layer is capped so a bumper rally cannot pile up.

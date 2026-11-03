@@ -165,6 +165,35 @@ static NSString *PBScoreString(int64_t score) {
 }
 @end
 
+/// One frame-stepped effect sprite. The game's frame drives it rather than SKActions, so the
+/// software preview can capture the same motion by stepping the scene.
+@interface PBParticle : SKSpriteNode
+@property (nonatomic) CGVector velocity;
+/// Downward acceleration, and the fraction of speed lost per second.
+@property (nonatomic) CGFloat gravity, drag, spin, life, age;
+/// Scale eases out from scale0 to scale1 over the first `growth` of the life.
+@property (nonatomic) CGFloat scale0, scale1, growth;
+/// Alpha holds at alpha0 for the first `hold` of the life, then fades out.
+@property (nonatomic) CGFloat alpha0, hold;
+@end
+
+@implementation PBParticle
+- (BOOL)step:(CGFloat)dt {
+    _age += dt;
+    CGFloat t = MIN(_age / _life, 1);
+    if (t >= 1) return NO;
+    CGFloat damping = exp(-_drag * dt);
+    _velocity = CGVectorMake(_velocity.dx * damping, _velocity.dy * damping - _gravity * dt);
+    self.position = CGPointMake(self.position.x + _velocity.dx * dt, self.position.y + _velocity.dy * dt);
+    self.zRotation += _spin * dt;
+    CGFloat g = _growth > 0 ? MIN(t / _growth, 1) : 1;
+    [self setScale:_scale0 + (_scale1 - _scale0) * (1 - (1 - g) * (1 - g))];
+    CGFloat fade = _hold < 1 ? MAX(0, (t - _hold) / (1 - _hold)) : 0;
+    self.alpha = _alpha0 * (1 - fade) * (1 - fade);
+    return YES;
+}
+@end
+
 @implementation PBGameUI {
     BOOL _popupShown;
     SKNode *_root, *_menu;
@@ -178,7 +207,10 @@ static NSString *PBScoreString(int64_t score) {
     CGSize _inputViewSize;
     int64_t _score, _best;
     PBGameHUD *_hud;
-    NSInteger _liveEffects;
+    SKNode *_effects;
+    NSBundle *_bundle;
+    NSMutableDictionary<NSString *, id> *_particleTextures;
+    NSTimeInterval _lastFrame;
     NSString *_message;
     NSInteger _ball, _ballCount, _levelPage;
     NSRecursiveLock *_changesLock;
@@ -208,6 +240,11 @@ static const NSInteger kLevelsPerPage = 12;
         _capturedPointers = [NSHashTable hashTableWithOptions:NSHashTableStrongMemory];
         _root = [SKNode node];
         [self addChild:_root];
+        _bundle = bundle;
+        _particleTextures = [NSMutableDictionary dictionary];
+        _effects = [SKNode node];
+        _effects.name = @"effects";
+        _effects.zPosition = 40;
         NSURL *atlasURL = [bundle URLForResource:@"controls" withExtension:@"png" subdirectory:@"GameData/UI"];
         NSURL *layoutURL = [bundle URLForResource:@"controls" withExtension:@"json" subdirectory:@"GameData/UI"];
         NSURL *titleURL = [bundle URLForResource:@"title-art" withExtension:@"png" subdirectory:@"GameData/UI"];
@@ -375,6 +412,8 @@ static const NSInteger kLevelsPerPage = 12;
     [_changes removeAllObjects];
     for (dispatch_block_t change in changes) change();
     if (self.frameHandler) self.frameHandler(currentTime);
+    [self stepEffects:_lastFrame > 0 ? MIN(MAX(currentTime - _lastFrame, 0), 1.0 / 20) : 0];
+    _lastFrame = currentTime;
     _applyingChanges = NO;
     [_changesLock unlock];
 }
@@ -386,6 +425,8 @@ static const NSInteger kLevelsPerPage = 12;
 - (void)rebuildNodes {
     _root.hidden = self.hidesInterface;
     [_root removeAllChildren];
+    [_effects removeAllChildren];
+    [_root addChild:_effects];
     [_keys removeAllObjects];
     _hud = nil;
     if (_screen == PBMenuPlaying) { [self renderHUD]; return; }
@@ -606,28 +647,6 @@ static const NSInteger kLevelsPerPage = 12;
     [self key:@"secondary" title:@"KEEP PLAYING" action:PBUICancel x:0 y:-119 width:320 parent:_menu];
 }
 
-/// A round texture from three grey levels and their alphas, brightest at centre. CoreGraphics, so it builds for Mac previews too.
-static SKTexture *PBRadialTexture(size_t pixels, const CGFloat tones[6], CGPoint centre) {
-    CGColorSpaceRef space = CGColorSpaceCreateDeviceRGB();
-    CGContextRef c = CGBitmapContextCreate(NULL, pixels, pixels, 8, 0, space, kCGImageAlphaPremultipliedLast);
-    CGFloat stops[12];
-    for (int i = 0; i < 3; i++) {
-        stops[i * 4] = stops[i * 4 + 1] = stops[i * 4 + 2] = tones[i * 2];
-        stops[i * 4 + 3] = tones[i * 2 + 1];
-    }
-    CGGradientRef gradient = CGGradientCreateWithColorComponents(space, stops, NULL, 3);
-    CGContextAddEllipseInRect(c, CGRectMake(0, 0, pixels, pixels));
-    CGContextClip(c);
-    CGContextDrawRadialGradient(c, gradient, CGPointMake(pixels * centre.x, pixels * centre.y), 0, CGPointMake(pixels * .5, pixels * .5), pixels * .62, 0);
-    CGImageRef image = CGBitmapContextCreateImage(c);
-    SKTexture *texture = [SKTexture textureWithCGImage:image];
-    CGImageRelease(image);
-    CGGradientRelease(gradient);
-    CGContextRelease(c);
-    CGColorSpaceRelease(space);
-    return texture;
-}
-
 - (void)renderHUD {
     _hud = [PBGameHUD node];
     _hud.table = self.tableDefinition;
@@ -646,58 +665,200 @@ static SKTexture *PBRadialTexture(size_t pixels, const CGFloat tones[6], CGPoint
     [self updateScore:_score best:_best ball:_ball ballCount:_ballCount];
 }
 
-- (void)showImpactAtPoint:(CGPoint)point color:(SKColor *)color sparks:(NSInteger)sparks points:(int64_t)points {
-    if (_screen != PBMenuPlaying || _liveEffects > 14) return;
+typedef struct { CGFloat r, g, b; } PBTint;
+static const PBTint PBGold = {1, .74, .22}, PBAmber = {1, .52, .12}, PBCoral = {1, .40, .26},
+                    PBTeal = {.38, .88, .86}, PBWarmWhite = {1, .93, .80};
+
+static CGFloat PBRandom(CGFloat low, CGFloat high) { return low + (high - low) * arc4random_uniform(10001) / 10000.0; }
+
+/// A white particle shape recoloured in its own alpha: white-hot inside `core` of its radius,
+/// the tint beyond. Baked once, so sprites need no colour blending and previews match.
+- (SKTexture *)particle:(NSString *)name tint:(PBTint)tint core:(CGFloat)core {
+    NSString *key = [NSString stringWithFormat:@"%@ %.2f %.2f %.2f %.2f", name, tint.r, tint.g, tint.b, core];
+    SKTexture *texture = _particleTextures[key];
+    if (texture) return texture;
+    NSURL *url = [_bundle URLForResource:name withExtension:@"png" subdirectory:@"GameData/Effects"];
+    NSAssert(url, @"Missing particle texture %@", name);
+    CGImageRef shape = PBCreateImageAtURL(url);
+    size_t w = CGImageGetWidth(shape), h = CGImageGetHeight(shape);
+    CGColorSpaceRef space = CGColorSpaceCreateDeviceRGB();
+    CGContextRef c = CGBitmapContextCreate(NULL, w, h, 8, 0, space, kCGImageAlphaPremultipliedLast);
+    CGContextDrawImage(c, CGRectMake(0, 0, w, h), shape);
+    CGContextSetBlendMode(c, kCGBlendModeSourceAtop);
+    const CGFloat stops[12] = { 1, 1, 1, 1,  1, 1, 1, 1,  tint.r, tint.g, tint.b, 1 };
+    const CGFloat locations[3] = { 0, core * .5, MAX(core, .05) };
+    CGGradientRef gradient = CGGradientCreateWithColorComponents(space, stops, locations, 3);
+    CGPoint centre = CGPointMake(w * .5, h * .5);
+    CGContextDrawRadialGradient(c, gradient, centre, 0, centre, w * .5, kCGGradientDrawsAfterEndLocation);
+    CGImageRef image = CGBitmapContextCreateImage(c);
+    texture = [SKTexture textureWithCGImage:image];
+    texture.filteringMode = SKTextureFilteringLinear;
+    _particleTextures[key] = texture;
+    CGImageRelease(image);
+    CGGradientRelease(gradient);
+    CGContextRelease(c);
+    CGColorSpaceRelease(space);
+    CGImageRelease(shape);
+    return texture;
+}
+
+- (PBParticle *)emit:(NSString *)name tint:(PBTint)tint core:(CGFloat)core size:(CGFloat)size
+                  at:(CGPoint)at life:(CGFloat)life {
+    PBParticle *p = [PBParticle spriteNodeWithTexture:[self particle:name tint:tint core:core]
+                                                 size:CGSizeMake(size, size)];
+    p.position = at;
+    p.life = life;
+    p.scale0 = p.scale1 = p.alpha0 = 1;
+    p.growth = 1;
+    [_effects addChild:p];
+    [p step:0];
+    return p;
+}
+
+/// A soft bloom that swells and goes, under the rest of the burst.
+- (void)flash:(NSString *)name tint:(PBTint)tint size:(CGFloat)size at:(CGPoint)at life:(CGFloat)life {
+    // A white core at partial alpha greys over the dark field, so a bloom is tinted throughout.
+    PBParticle *p = [self emit:name tint:tint core:0 size:size at:at life:life];
+    p.scale0 = .45; p.scale1 = 1.15; p.growth = .5; p.alpha0 = .95;
+    p.zRotation = PBRandom(0, 2 * M_PI);
+    p.zPosition = -1;
+}
+
+- (void)ring:(PBTint)tint size:(CGFloat)size at:(CGPoint)at life:(CGFloat)life {
+    PBParticle *p = [self emit:@"circle_02" tint:tint core:0 size:size at:at life:life];
+    p.scale0 = .3; p.alpha0 = .85; p.hold = .15;
+}
+
+/// Thin streaks flying outward along their length, within `range` around `direction`.
+- (void)streaks:(NSInteger)count tint:(PBTint)tint length:(CGFloat)length speed:(CGFloat)speed
+             at:(CGPoint)at direction:(CGFloat)direction range:(CGFloat)range {
+    for (NSInteger i = 0; i < count; i++) {
+        CGFloat angle = direction + PBRandom(-.5, .5) * range, v = speed * PBRandom(.55, 1);
+        PBParticle *p = [self emit:@"trace_06" tint:tint core:.35 size:length * PBRandom(.7, 1.1)
+                                at:CGPointMake(at.x + cos(angle) * 6, at.y + sin(angle) * 6) life:PBRandom(.22, .36)];
+        p.zRotation = angle - M_PI_2;
+        p.velocity = CGVectorMake(cos(angle) * v, sin(angle) * v);
+        p.drag = 5;
+        p.scale1 = .35;
+        p.hold = .3;
+    }
+}
+
+/// Twinkling stars thrown out and falling, the reward that lingers after the hit.
+- (void)stars:(NSInteger)count tint:(PBTint)tint size:(CGFloat)size speed:(CGFloat)speed at:(CGPoint)at {
+    for (NSInteger i = 0; i < count; i++) {
+        CGFloat angle = PBRandom(0, 2 * M_PI), v = speed * PBRandom(.5, 1);
+        PBParticle *p = [self emit:@"star_06" tint:tint core:.4 size:size * PBRandom(.7, 1.15)
+                                at:at life:PBRandom(.42, .62)];
+        p.velocity = CGVectorMake(cos(angle) * v, sin(angle) * v + speed * .25);
+        p.gravity = 320; p.drag = 2.2;
+        p.spin = PBRandom(-6, 6);
+        p.scale1 = .25; p.hold = .35;
+    }
+}
+
+- (void)burst:(PBImpactStyle)style at:(CGPoint)at {
+    switch (style) {
+        case PBImpactBumper:
+            [self flash:@"circle_05" tint:PBGold size:114 at:at life:.18];
+            [self ring:PBGold size:129 at:at life:.34];
+            [self emit:@"star_08" tint:PBWarmWhite core:.12 size:78 at:at life:.2].zRotation = PBRandom(0, M_PI);
+            [self streaks:6 tint:PBAmber length:36 speed:300 at:at direction:0 range:2 * M_PI];
+            [self stars:7 tint:PBGold size:27 speed:210 at:at];
+            break;
+        case PBImpactSling:
+            [self emit:@"star_08" tint:PBAmber core:.12 size:63 at:at life:.15].zRotation = PBRandom(0, M_PI);
+            [self streaks:7 tint:PBAmber length:33 speed:300 at:at direction:0 range:2 * M_PI];
+            [self stars:2 tint:PBGold size:20 speed:150 at:at];
+            break;
+        case PBImpactDropTarget: {
+            PBParticle *smash = [self emit:@"scorch_02" tint:PBAmber core:.12 size:93 at:at life:.3];
+            smash.scale0 = .55; smash.scale1 = 1.2; smash.spin = PBRandom(-3, 3);
+            [self ring:PBCoral size:96 at:at life:.3];
+            [self streaks:8 tint:PBCoral length:33 speed:280 at:at direction:0 range:2 * M_PI];
+            [self stars:4 tint:PBAmber size:22 speed:170 at:at];
+            break;
+        }
+        case PBImpactStandup: {
+            PBParticle *flare = [self emit:@"star_09" tint:PBGold core:.12 size:87 at:at life:.28];
+            flare.scale0 = .4; flare.growth = .35;
+            [self ring:PBGold size:75 at:at life:.28];
+            [self stars:5 tint:PBGold size:22 speed:170 at:at];
+            break;
+        }
+        case PBImpactScoop: {
+            // The swirl turns and tightens as the scoop takes the ball, motes drawn into it.
+            PBParticle *swirl = [self emit:@"twirl_01" tint:PBTeal core:.2 size:105 at:at life:.5];
+            swirl.scale0 = 1.3; swirl.scale1 = .35; swirl.spin = -9; swirl.hold = .35;
+            [self flash:@"circle_05" tint:PBTeal size:87 at:at life:.45];
+            for (NSInteger i = 0; i < 7; i++) {
+                CGFloat angle = PBRandom(0, 2 * M_PI), r = PBRandom(30, 42);
+                PBParticle *mote = [self emit:@"star_06" tint:PBTeal core:.4 size:18
+                                           at:CGPointMake(at.x + cos(angle) * r, at.y + sin(angle) * r) life:.32];
+                mote.velocity = CGVectorMake(-cos(angle) * r / .32, -sin(angle) * r / .32);
+                mote.scale1 = .4; mote.hold = .5;
+            }
+            break;
+        }
+        case PBImpactKickback: {
+            // The outlane post fires the ball straight back up the lane.
+            PBParticle *blast = [self emit:@"muzzle_01" tint:PBAmber core:.12 size:117 at:at life:.3];
+            blast.anchorPoint = CGPointMake(.5, .18);
+            blast.scale0 = .4; blast.scale1 = 1.1; blast.growth = .4; blast.hold = .2;
+            [self flash:@"circle_05" tint:PBAmber size:81 at:at life:.2];
+            [self streaks:9 tint:PBAmber length:39 speed:380 at:at direction:M_PI_2 range:.8];
+            break;
+        }
+        case PBImpactRollover: {
+            PBParticle *twinkle = [self emit:@"star_06" tint:PBGold core:.45 size:42 at:at life:.32];
+            twinkle.scale0 = .35; twinkle.growth = .35; twinkle.spin = 4; twinkle.hold = .3;
+            break;
+        }
+        case PBImpactWall:
+            [self flash:@"circle_05" tint:PBWarmWhite size:30 at:at life:.1];
+            [self streaks:4 tint:PBWarmWhite length:22 speed:200 at:at direction:0 range:2 * M_PI];
+            break;
+        case PBImpactAward:
+            [self flash:@"circle_05" tint:PBGold size:165 at:at life:.25];
+            [self ring:PBGold size:195 at:at life:.45];
+            [self ring:PBAmber size:126 at:at life:.36];
+            [self emit:@"star_09" tint:PBGold core:.12 size:120 at:at life:.3];
+            [self stars:14 tint:PBGold size:30 speed:280 at:at];
+            break;
+    }
+}
+
+/// Bursts are cheap sprites, but a pop-bumper rally must not pile up without bound.
+static const NSUInteger kMaxParticles = 180;
+
+- (void)showImpactAtPoint:(CGPoint)point style:(PBImpactStyle)style points:(int64_t)points {
+    if (_screen != PBMenuPlaying) return;
     CGPoint at = [self logicalPoint:point];
     [self applyChange:^{
-    self->_liveEffects++;
-    __weak PBGameUI *weakSelf = self;
-    SKAction *finish = [SKAction runBlock:^{ PBGameUI *me = weakSelf; if (me) me->_liveEffects--; }];
-    SKNode *effect = [SKNode node];
-    effect.position = at;
-    effect.zPosition = 40;
-    [_root addChild:effect];
-
-    if (sparks > 0) {
-        static SKTexture *dot;
-        static dispatch_once_t once;
-        dispatch_once(&once, ^{
-            const CGFloat glow[6] = { 1, 1, 1, .85, 1, 0 };
-            dot = PBRadialTexture(32, glow, CGPointMake(.5, .5));
-        });
-        SKEmitterNode *emitter = [SKEmitterNode new];
-        emitter.particleTexture = dot;
-        emitter.numParticlesToEmit = sparks;
-        emitter.particleBirthRate = sparks * 40;
-        emitter.particleLifetime = .38;
-        emitter.particleLifetimeRange = .2;
-        emitter.particleSpeed = 170;
-        emitter.particleSpeedRange = 110;
-        emitter.emissionAngleRange = 2 * M_PI;
-        emitter.yAcceleration = -220;
-        emitter.particleScale = .21;
-        emitter.particleScaleRange = .1;
-        emitter.particleScaleSpeed = -.4;
-        emitter.particleAlphaSpeed = -1.8;
-        emitter.particleColor = color;
-        // A tint toward the part's colour, on a white-hot core. Additive blending over the
-        // overlay's transparent background greys the particles out into smoke.
-        emitter.particleColorBlendFactor = .55;
-        emitter.particleBlendMode = SKBlendModeAlpha;
-        [effect addChild:emitter];
-    }
+    if (self->_effects.children.count > kMaxParticles) return;
+    [self burst:style at:at];
     if (points > 0) {
-        SKSpriteNode *number = [PBGameHUD flyingScoreForPoints:points];
-        [number setScale:.5];
-        [effect addChild:number];
-        SKAction *pop = [SKAction sequence:@[ [SKAction scaleTo:1.15 duration:.1], [SKAction scaleTo:1 duration:.08] ]];
-        SKAction *rise = [SKAction moveByX:0 y:58 duration:.85];
-        rise.timingMode = SKActionTimingEaseOut;
-        SKAction *fade = [SKAction sequence:@[ [SKAction waitForDuration:.5], [SKAction fadeOutWithDuration:.35] ]];
-        [number runAction:[SKAction group:@[ pop, rise, fade ]]];
+        SKSpriteNode *score = [PBGameHUD flyingScoreForPoints:points];
+        PBParticle *number = [PBParticle spriteNodeWithTexture:score.texture size:score.size];
+        number.name = score.name;
+        number.position = at;
+        number.zPosition = 5;
+        number.life = .85;
+        // Rises about 58 points, easing out, as it grows in and then fades.
+        number.velocity = CGVectorMake(0, 240);
+        number.drag = 4;
+        number.scale0 = .5; number.scale1 = 1; number.growth = .12;
+        number.alpha0 = 1; number.hold = .6;
+        [self->_effects addChild:number];
+        [number step:0];
     }
-    [effect runAction:[SKAction sequence:@[ [SKAction waitForDuration:.95], finish, [SKAction removeFromParent] ]]];
     }];
+}
+
+- (void)stepEffects:(CGFloat)dt {
+    for (SKNode *node in _effects.children.copy) {
+        if ([node isKindOfClass:PBParticle.class] && ![(PBParticle *)node step:dt]) [node removeFromParent];
+    }
 }
 
 - (void)showMessage:(NSString *)message {

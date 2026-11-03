@@ -222,6 +222,44 @@ int main(int argc, const char *argv[]) {
         }
         [ui updateScore:3550 best:985400 ball:1 ballCount:3];
         Export(renderer,ui,PBMenuPlaying,[output stringByAppendingPathComponent:@"mini-pinball.png"],CGSizeMake(804,1748));
+        // Every element's burst, stepped by the scene's own frames as on device.
+        const PBImpactStyle styles[] = {PBImpactBumper,PBImpactSling,PBImpactDropTarget,PBImpactStandup,PBImpactScoop,
+                                        PBImpactKickback,PBImpactRollover,PBImpactWall,PBImpactAward};
+        const NSUInteger styleCount = sizeof(styles)/sizeof(styles[0]);
+        CGPoint (^burstPoint)(NSUInteger) = ^CGPoint(NSUInteger i) { return CGPointMake(80+(i%3)*121,230+(i/3)*165); };
+        SKNode *effects = [ui childNodeWithName:@"//effects"];
+        Require(effects != nil, @"effects layer");
+        __block NSTimeInterval clock = 10;
+        [ui update:clock];
+        for (NSUInteger i=0;i<styleCount;i++) {
+            NSUInteger before = effects.children.count;
+            [ui showImpactAtPoint:burstPoint(i) style:styles[i] points:i==0 ? 1000 : 0];
+            Require(effects.children.count > before, @"every element emits its burst");
+        }
+        for (NSInteger i=0;i<5;i++) [ui update:clock += 1.0/60];
+        if (renderer) {
+            NSImage *image = PBSpriteSnapshot(ui,CGSizeMake(804,1748));
+            NSBitmapImageRep *bitmap = [NSBitmapImageRep imageRepWithData:image.TIFFRepresentation];
+            NSString *path = [output stringByAppendingPathComponent:@"effects.png"];
+            Require([[bitmap representationUsingType:NSBitmapImageFileTypePNG properties:@{}] writeToFile:path atomically:YES], @"PNG export");
+            NSLog(@"Captured shipping sprite graph: %@", path);
+        }
+        for (NSInteger i=0;i<90;i++) [ui update:clock += 1.0/60];
+        Require(effects.children.count == 0, @"bursts end and remove themselves");
+        if (!checkOnly) {
+            NSURL *url = [NSURL fileURLWithPath:[output stringByAppendingPathComponent:@"effects-motion.gif"]];
+            CGImageDestinationRef gif = CGImageDestinationCreateWithURL((__bridge CFURLRef)url,CFSTR("com.compuserve.gif"),60,NULL);
+            CGImageDestinationSetProperties(gif,(__bridge CFDictionaryRef)@{(NSString *)kCGImagePropertyGIFDictionary:@{(NSString *)kCGImagePropertyGIFLoopCount:@0}});
+            for (NSInteger i=0;i<60;i++) @autoreleasepool {
+                if (i%5==0 && i/5<(NSInteger)styleCount) [ui showImpactAtPoint:burstPoint(i/5) style:styles[i/5] points:i==0 ? 1000 : 0];
+                [ui update:clock += .02];
+                NSImage *frame = PBSpriteSnapshot(ui,CGSizeMake(402,874));
+                CGImageRef pixels = [frame CGImageForProposedRect:NULL context:nil hints:nil];
+                CGImageDestinationAddImage(gif,pixels,(__bridge CFDictionaryRef)@{(NSString *)kCGImagePropertyGIFDictionary:@{(NSString *)kCGImagePropertyGIFDelayTime:@.02}});
+            }
+            Require(CGImageDestinationFinalize(gif),@"normal-speed effects capture"); CFRelease(gif);
+            for (NSInteger i=0;i<90;i++) [ui update:clock += 1.0/60];
+        }
         if (!checkOnly) {
             [game.world fitDisplayBoundaryToViewSize:CGSizeMake(402,874) topInset:59 bottomInset:34];
             [game requestNewGame]; [game update:.02]; [game.world autoPlunge];

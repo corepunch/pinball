@@ -12,6 +12,8 @@ SIMULATOR ?= iPhone 17
 
 DEVICE_APP    = Build/Device/Build/Products/$(CONFIG)-iphoneos/Pinball.app
 SIMULATOR_APP = Build/Sim/Build/Products/Debug-iphonesimulator/Pinball.app
+# A custom build location in Xcode's preferences overrides -derivedDataPath; keep each build in its own folder.
+build_dir = -derivedDataPath $(1) SYMROOT="$(CURDIR)/$(1)/Build/Products" OBJROOT="$(CURDIR)/$(1)/Build/Intermediates.noindex"
 
 .DEFAULT_GOAL := help
 .PHONY: help iphone iphone-deploy iphone-device list-devices simulator simulator-run test ui-check previews scenes spacing playtest shots sprites
@@ -60,7 +62,7 @@ iphone:
 		exit 1; \
 	fi; \
 	xcodebuild -project $(PROJECT) -scheme $(SCHEME) -configuration $(CONFIG) -destination generic/platform=iOS \
-		-derivedDataPath Build/Device -allowProvisioningUpdates DEVELOPMENT_TEAM="$$team" build
+		$(call build_dir,Build/Device) -allowProvisioningUpdates DEVELOPMENT_TEAM="$$team" build
 
 # Prints the DEVICE to use, or the only available physical iPhone, ignoring simulators and iPads.
 iphone-device:
@@ -91,7 +93,7 @@ list-devices:
 
 simulator:
 	xcodebuild -project $(PROJECT) -scheme $(SCHEME) -configuration Debug -destination "platform=iOS Simulator,name=$(SIMULATOR)" \
-		-derivedDataPath Build/Sim build
+		$(call build_dir,Build/Sim) build
 
 simulator-run: simulator
 	-xcrun simctl boot "$(SIMULATOR)"
@@ -105,7 +107,7 @@ test:
 	@for table in aurora meridian tide; do \
 		CLANG_MODULE_CACHE_PATH="$(CURDIR)/Build/ModuleCache.noindex" python3 tools/analyze_table.py GameData/Tables/$$table.json --suite GameData/Analysis/$$table.json --strict --out Build/Analysis/$$table-routes || exit $$?; \
 	done
-	xcodebuild -project $(PROJECT) -scheme PinballCoreTests -destination platform=macOS -derivedDataPath Build/Mac test
+	xcodebuild -project $(PROJECT) -scheme PinballCoreTests -destination platform=macOS $(call build_dir,Build/Mac) test
 	$(MAKE) ui-check
 
 ui-check:

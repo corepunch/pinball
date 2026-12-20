@@ -69,7 +69,7 @@ Existing menus include home, levels, pause, settings, help, results and restart/
 
 The flat overhead projection and HUD share `PBTablePresentation` for safe-area framing and
 projection. The compact 1.0 × 1.6 board fills the display width on small and large portrait phones.
-The approved lower collision kit remains shared. See [agent instructions](AGENTS.md) for art direction
+The approved lower collision kit remains shared. See [the art guide](docs/agents/art.md) for art direction
 and [UI guide](Art/UI_GUIDE.md) for interface ownership.
 
 Settings persist between launches. App inactivity pauses a live run and returns to the pause screen;
